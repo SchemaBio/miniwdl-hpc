@@ -2,6 +2,9 @@
 
 [简体中文](README.zh-CN.md)
 
+miniwdl-hpc gives each workflow a CPU and memory budget on a standalone
+Linux machine or in a Slurm or LSF job.
+
 **One workflow per job, one node per workflow.** On a multi-node cluster,
 Slurm or LSF places each job on an available node. Inside that job, miniwdl-hpc
 runs all WDL tasks locally through Singularity. Tasks share the job's CPU and
@@ -28,6 +31,13 @@ Submit one workflow per sample to deliver results independently. The plugin
 does not split a batch workflow. The trade-off is that the job holds its
 allocation even during steps that use fewer resources.
 
+**Local workflows can compete for the same machine.** A single miniwdl
+process already schedules tasks by their reservations, but a large `scatter`
+doesn't guarantee that the first sample will finish first. Running a separate
+process per sample lets each workflow finish independently. Those processes
+have separate resource pools and can each see the whole machine. Set a budget
+per process and limit how many processes you launch at once.
+
 ## Quick start
 
 ### 1. Install
@@ -43,7 +53,7 @@ miniwdl check examples/hello.wdl
 
 ### 2. Enable the backend
 
-The commands below load [examples/miniwdl.cfg](examples/miniwdl.cfg) with
+The cluster commands load [examples/miniwdl.cfg](examples/miniwdl.cfg) with
 `--cfg`. To use your own config, merge these settings into it and keep
 your existing Singularity settings.
 
@@ -57,11 +67,21 @@ cpu = auto
 memory = auto
 ```
 
-### 3. Submit the example
+### 3. Run the example
 
-Choose your scheduler. The job must have access to the same working directory,
+Choose one option below. The job must have access to the same working directory,
 Python environment and Singularity executable. The [example](examples/hello.wdl)
 uses the `ubuntu:22.04` image.
+
+#### Local (no cluster scheduler)
+
+[examples/local.cfg](examples/local.cfg) sets `scheduler = manual`, `cpu = 2`
+and `memory = 4 GiB` under `[hpc]`. Both limits are required. Use the cluster
+config inside Slurm or LSF jobs because manual mode ignores cluster limits.
+
+```sh
+miniwdl run --verbose --cfg examples/local.cfg examples/hello.wdl
+```
 
 #### Slurm
 
@@ -85,13 +105,36 @@ bsub -n 2 -R 'span[hosts=1]' \
 
 ### 4. Verify the result
 
-Check the verbose job log for `hpc scheduler=slurm cpu=2 mem_bytes=4294967296`
-(or `scheduler=lsf`). The output JSON should contain `hello.greetings` with
+Check the verbose log for `hpc scheduler=manual cpu=2 mem_bytes=4294967296`
+locally, or `scheduler=slurm` or `scheduler=lsf` on a cluster.
+The output JSON should contain `hello.greetings` with
 the value `["hello 0", "hello 1"]`.
 
 For real jobs, replace `examples/hello.wdl` in the submission command with
 `single.wdl -i inputs/sample01.json`. Submit again with a different input
 file for each sample. Match CPU and memory requests to your workflow.
+
+## Running multiple samples locally
+
+On a machine with 96 CPUs and 384 GiB RAM, five workflows at 16 CPUs and
+64 GiB each budget 80 CPUs and 320 GiB in total. This leaves headroom for
+the OS, miniwdl and containers. Adjust both limits and the process count to
+fit your machine and any other workloads.
+
+For a single-sample workflow `single.wdl` and one JSON file per sample in
+`inputs/`, GNU `xargs -P 5` starts a new workflow whenever one of the five
+finishes. Each sample gets its own output directory under `runs/`.
+
+```sh
+find inputs -maxdepth 1 -type f -name '*.json' -print0 |
+  MINIWDL__HPC__CPU=16 MINIWDL__HPC__MEMORY="64 GiB" xargs -0 -r -n 1 -P 5 sh -c '
+    sample=$(basename "$1" .json)
+    exec miniwdl run --cfg examples/local.cfg --dir "runs/$sample" single.wdl -i "$1"
+  ' sh
+```
+
+The launcher controls the number of processes. miniwdl-hpc schedules tasks
+within each process and has no machine-wide queue.
 
 ## Budget rules
 

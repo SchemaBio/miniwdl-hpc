@@ -49,6 +49,15 @@ def test_unsafe_allocations(env, options):
         resolve(env, **options)
 
 
+@pytest.mark.parametrize("scheduler", ["manual", "auto"])
+def test_local_requires_both_limits(scheduler):
+    with pytest.raises(ValueError, match="cpu"):
+        resolve({}, scheduler, memory="4 GiB")
+    with pytest.raises(ValueError, match="memory"):
+        resolve({}, scheduler, cpu="2")
+    assert resolve({}, scheduler, "2", "4 GiB") == ("manual", {"cpu": 2, "mem_bytes": 4 * GIB})
+
+
 @pytest.fixture
 def backend(monkeypatch, tmp_path):
     monkeypatch.setattr(HPCContainer, "_resource_limits", None)
@@ -93,11 +102,13 @@ def test_shared_pool(backend, cpu, memory):
         assert acquired.is_set()
 
 
-@pytest.mark.parametrize("scheduler,variables", [
-    ("slurm", dict(SLURM_CPUS_PER_TASK="1", SLURM_MEM_PER_NODE="1024")),
-    ("lsf", dict(LSB_MCPU_HOSTS="n1 1", MINIWDL__HPC__MEMORY="1 GiB")),
+@pytest.mark.parametrize("config,scheduler,variables,cpu,gib", [
+    ("miniwdl.cfg", "slurm", dict(SLURM_CPUS_PER_TASK="1", SLURM_MEM_PER_NODE="1024"), 1, 1),
+    ("miniwdl.cfg", "lsf", dict(LSB_MCPU_HOSTS="n1 1", MINIWDL__HPC__MEMORY="1 GiB"), 1, 1),
+    ("local.cfg", "manual", {}, 2, 4),
+    ("local.cfg", "manual", dict(MINIWDL__HPC__CPU="16", MINIWDL__HPC__MEMORY="64 GiB"), 16, 64),
 ])
-def test_cli(tmp_path, scheduler, variables):
+def test_cli(tmp_path, config, scheduler, variables, cpu, gib):
     # Only emulate the external Singularity CLI for the fixed hello fixture.
     stub = tmp_path / "singularity"
     stub.write_text("""#!/bin/sh
@@ -113,10 +124,10 @@ esac
            if not k.startswith(("MINIWDL_", "SLURM_", "LSB_"))}
     env.update(variables, MINIWDL__SINGULARITY__EXE=json.dumps([str(stub)]))
     result = subprocess.run(
-        ["miniwdl", "run", "--verbose", "--cfg", ROOT / "examples/miniwdl.cfg",
+        ["miniwdl", "run", "--verbose", "--cfg", ROOT / "examples" / config,
          ROOT / "examples/hello.wdl"],
         cwd=tmp_path, env=env, capture_output=True, text=True, timeout=45,
     )
     assert result.returncode == 0, result.stderr
-    assert f"hpc scheduler={scheduler} cpu=1 mem_bytes=1073741824" in result.stderr
+    assert f"hpc scheduler={scheduler} cpu={cpu} mem_bytes={gib * GIB}" in result.stderr
     assert json.loads(result.stdout)["outputs"]["hello.greetings"] == ["hello 0", "hello 1"]

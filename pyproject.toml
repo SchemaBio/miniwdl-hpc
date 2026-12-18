@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "miniwdl-hpc"
 version = "0.1.0"
-description = "Run miniwdl with Singularity inside a single Slurm or LSF allocation"
+description = "Run miniwdl with per-workflow CPU and memory budgets locally or on Slurm and LSF"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = ["miniwdl>=1.16.0,<1.17"]

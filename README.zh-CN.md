@@ -2,6 +2,8 @@
 
 [English](README.md)
 
+miniwdl-hpc 为每个工作流设置独立的 CPU 和内存预算，适用于单台 Linux 服务器，也适用于 Slurm 和 LSF 集群。
+
 **一个工作流提交为一个作业，每个作业只用一个节点。** 在多节点集群中，Slurm 或 LSF 为每个作业选择节点。miniwdl-hpc 在该节点上通过 Singularity 执行工作流中的所有 Task。它们共享作业获配的 CPU 和内存，无需逐个提交到集群排队。
 
 ## miniwdl-hpc 解决了什么问题？
@@ -11,6 +13,8 @@
 **节点可见的资源可能远超作业配额。** 例如，Slurm 只给作业分配了 16 个 CPU，miniwdl 的 Singularity 后端却可能看到节点上的全部 96 个 CPU。按整台节点的资源安排并发，可能导致任务争抢 CPU，或使作业超出内存限制。miniwdl-hpc 按作业的 CPU 和内存预算调度。在 16 个 CPU、内存充足的情况下，两个各需 8 个 CPU 的 Task 可以并行，第三个需要等待资源释放。
 
 要按样本独立交付结果，请为每个样本单独提交一个工作流。插件不会自动拆分包含多个样本的工作流。这种方式的代价是，即使某些步骤只用到少量资源，作业仍会保留已申请的配额。
+
+**本地同时运行的工作流也可能争抢资源。** 单个 miniwdl 进程已经会根据资源预留量调度 Task，但在一个大型 `scatter` 中，先开始的样本不一定先完成。每个样本启动一个独立进程，便可分别交付结果。不过，各进程的资源池彼此独立，每个进程都可能看到整台机器的资源。因此，既要设置每个进程的预算，也要限制同时启动的进程数。
 
 ## 快速开始
 
@@ -25,7 +29,7 @@ miniwdl check examples/hello.wdl
 
 ### 2. 启用插件
 
-以下提交命令通过 `--cfg` 加载 [examples/miniwdl.cfg](examples/miniwdl.cfg)。如果已有 miniwdl 配置文件，将以下设置合并进去，保留原有的 Singularity 配置。
+集群提交命令通过 `--cfg` 加载 [examples/miniwdl.cfg](examples/miniwdl.cfg)。如果已有 miniwdl 配置文件，将以下设置合并进去，保留原有的 Singularity 配置。
 
 ```ini
 [scheduler]
@@ -37,9 +41,17 @@ cpu = auto
 memory = auto
 ```
 
-### 3. 提交示例工作流
+### 3. 运行示例工作流
 
-根据集群选择下面一种提交方式。确保作业能访问当前工作目录、Python 环境和 Singularity 命令。[示例工作流](examples/hello.wdl) 使用 `ubuntu:22.04` 镜像。
+根据运行环境选择下面一种方式。确保作业能访问当前工作目录、Python 环境和 Singularity 命令。[示例工作流](examples/hello.wdl) 使用 `ubuntu:22.04` 镜像。
+
+#### Local（无集群调度器）
+
+[examples/local.cfg](examples/local.cfg) 在 `[hpc]` 中设置了 `scheduler = manual`、`cpu = 2` 和 `memory = 4 GiB`。CPU 和内存都必须指定。手动模式会忽略集群配额，因此在 Slurm 或 LSF 作业中请使用集群配置。
+
+```sh
+miniwdl run --verbose --cfg examples/local.cfg examples/hello.wdl
+```
 
 #### Slurm
 
@@ -61,9 +73,25 @@ bsub -n 2 -R 'span[hosts=1]' \
 
 ### 4. 验证结果
 
-在作业详细日志中查找 `hpc scheduler=slurm cpu=2 mem_bytes=4294967296`。使用 LSF 时，对应字段为 `scheduler=lsf`。输出 JSON 中的 `hello.greetings` 应为 `["hello 0", "hello 1"]`。
+本地运行时，在详细日志中查找 `hpc scheduler=manual cpu=2 mem_bytes=4294967296`。集群上的对应字段为 `scheduler=slurm` 或 `scheduler=lsf`。输出 JSON 中的 `hello.greetings` 应为 `["hello 0", "hello 1"]`。
 
 运行自己的工作流时，将提交命令中的 `examples/hello.wdl` 替换为 `single.wdl -i inputs/sample01.json`，按实际需求调整 CPU 和内存。每个样本换用各自的输入文件，单独提交一次。
+
+## 本地并行处理多个样本
+
+以一台有 96 个 CPU、384 GiB 内存的服务器为例。每个工作流分配 16 个 CPU 和 64 GiB 内存，同时运行 5 个工作流，合计预算为 80 个 CPU 和 320 GiB 内存，给操作系统、miniwdl 和容器留出余量。请根据可用资源及其他负载调整单个工作流的预算和并发数。
+
+假设单样本工作流为 `single.wdl`，每个样本在 `inputs/` 下有一份 JSON 输入文件。下面使用 GNU `xargs -P 5` 同时运行最多 5 个工作流。每完成一个，就可以启动下一个。各样本的结果分别保存在 `runs/` 下的独立目录中。
+
+```sh
+find inputs -maxdepth 1 -type f -name '*.json' -print0 |
+  MINIWDL__HPC__CPU=16 MINIWDL__HPC__MEMORY="64 GiB" xargs -0 -r -n 1 -P 5 sh -c '
+    sample=$(basename "$1" .json)
+    exec miniwdl run --cfg examples/local.cfg --dir "runs/$sample" single.wdl -i "$1"
+  ' sh
+```
+
+这里由启动命令控制进程数。miniwdl-hpc 只调度单个进程内的 Task，不维护全机共享的队列。
 
 ## 资源识别与配置
 
