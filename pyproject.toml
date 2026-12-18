@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "miniwdl-hpc"
+version = "0.1.0"
+description = "Run miniwdl with Singularity inside a single Slurm or LSF allocation"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = ["miniwdl>=1.16.0,<1.17"]
+
+[project.entry-points."miniwdl.plugin.container_backend"]
+hpc = "miniwdl_hpc.backend:HPCContainer"
+
+[tool.setuptools]
+packages = ["miniwdl_hpc"]
