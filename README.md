@@ -7,10 +7,26 @@ Slurm or LSF places each job on an available node. Inside that job, miniwdl-hpc
 runs all WDL tasks locally through Singularity. Tasks share the job's CPU and
 memory budget without entering the cluster queue individually.
 
-For example, a job allocated 16 CPUs on a 96-CPU node can run two 8-CPU tasks
-together if memory permits. A third waits for resources. Other samples can
-run on the same node or elsewhere and finish independently. Submit one job
-per sample to get this behavior. The plugin does not split a batch workflow.
+## What problems does miniwdl-hpc solve?
+
+**Repeated queueing can delay the first complete sample.** Imagine submitting
+100 samples to a busy cluster. If every WDL task enters the queue separately,
+the final step for sample 1 may wait behind early steps for dozens of other
+samples. The cluster stays busy, yet users may wait until late in the batch
+to see the first result. With one job per sample, each workflow queues once.
+As dependencies finish and resources free up within the job, the next tasks
+can start without another trip through the cluster queue.
+
+**The resources visible on a node can exceed the job allocation.** On a
+96-CPU node, miniwdl's Singularity backend may see all 96 CPUs even when
+Slurm grants the job only 16. Scheduling against the whole node can cause
+CPU contention or push the job over its memory limit. miniwdl-hpc uses the
+job's CPU and memory budget for scheduling. With 16 CPUs and enough memory,
+two 8-CPU tasks can run together. A third waits for resources.
+
+Submit one workflow per sample to deliver results independently. The plugin
+does not split a batch workflow. The trade-off is that the job holds its
+allocation even during steps that use fewer resources.
 
 ## Quick start
 
